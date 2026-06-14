@@ -50,11 +50,13 @@ func (Domain) Register(app *kit.App) {
 		Args:    []kit.Arg{{Name: "query", Help: "species name to search"}}}, listSpecies)
 
 	kit.Handle(app, kit.OpMeta{Name: "taxon", Group: "taxonomy", Single: true,
-		Summary: "Get a taxon by numeric GBIF key",
-		Args:    []kit.Arg{{Name: "key", Help: "GBIF taxon key (integer)"}}}, getTaxon)
+		Summary:  "Get a taxon by numeric GBIF key",
+		Aliases:  []string{"get-species"},
+		Args:     []kit.Arg{{Name: "key", Help: "GBIF taxon key (integer)"}}}, getTaxon)
 
 	kit.Handle(app, kit.OpMeta{Name: "occurrences", Group: "occurrence", List: true,
-		Summary: "Search occurrence records"}, listOccurrences)
+		Summary: "Search occurrence records",
+		Args:    []kit.Arg{{Name: "scientific-name", Help: "scientific name to filter (e.g. Panthera tigris)", Optional: true}}}, listOccurrences)
 
 	kit.Handle(app, kit.OpMeta{Name: "occurrence", Group: "occurrence", Single: true,
 		Summary: "Get a single occurrence record by key",
@@ -96,11 +98,12 @@ type taxonInput struct {
 }
 
 type occurrencesInput struct {
-	TaxonKey int     `kit:"flag" name:"taxon" help:"GBIF taxon key"`
-	Country  string  `kit:"flag" help:"ISO 2-letter country code"`
-	Year     int     `kit:"flag" help:"four-digit observation year"`
-	Limit    int     `kit:"flag,inherit" help:"max results"`
-	Client   *Client `kit:"inject"`
+	ScientificName string  `kit:"arg,optional" help:"scientific name to filter occurrences"`
+	TaxonKey       int     `kit:"flag" name:"taxon" help:"GBIF taxon key"`
+	Country        string  `kit:"flag" help:"ISO 2-letter country code"`
+	Year           int     `kit:"flag" help:"four-digit observation year"`
+	Limit          int     `kit:"flag,inherit" help:"max results"`
+	Client         *Client `kit:"inject"`
 }
 
 type occurrenceInput struct {
@@ -143,10 +146,11 @@ func getTaxon(ctx context.Context, in taxonInput, emit func(*Taxon) error) error
 
 func listOccurrences(ctx context.Context, in occurrencesInput, emit func(*Occurrence) error) error {
 	p := OccurrenceParams{
-		TaxonKey: in.TaxonKey,
-		Country:  in.Country,
-		Year:     in.Year,
-		Limit:    in.Limit,
+		ScientificName: in.ScientificName,
+		TaxonKey:       in.TaxonKey,
+		Country:        in.Country,
+		Year:           in.Year,
+		Limit:          in.Limit,
 	}
 	items, err := in.Client.SearchOccurrences(ctx, p)
 	if err != nil {

@@ -109,10 +109,11 @@ type Dataset struct {
 
 // OccurrenceParams holds optional filters for occurrence searches.
 type OccurrenceParams struct {
-	TaxonKey int
-	Country  string
-	Year     int
-	Limit    int
+	ScientificName string
+	TaxonKey       int
+	Country        string
+	Year           int
+	Limit          int
 }
 
 // ─── wire types ──────────────────────────────────────────────────────────────
@@ -255,6 +256,9 @@ func (c *Client) SearchOccurrences(ctx context.Context, p OccurrenceParams) ([]O
 	}
 	params := url.Values{}
 	params.Set("limit", strconv.Itoa(p.Limit))
+	if p.ScientificName != "" {
+		params.Set("scientificName", p.ScientificName)
+	}
 	if p.TaxonKey > 0 {
 		params.Set("taxonKey", strconv.Itoa(p.TaxonKey))
 	}
