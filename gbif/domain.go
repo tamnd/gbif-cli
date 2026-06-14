@@ -1,35 +1,27 @@
+// Package gbif exposes GBIF biodiversity data as a kit Domain.
+// A multi-domain host (ant) enables this driver with a single blank import:
+//
+//	import _ "github.com/tamnd/gbif-cli/gbif"
+//
+// The same Domain also builds the standalone gbif binary.
 package gbif
 
 import (
 	"context"
-	"net/url"
-	"strings"
+	"fmt"
+	"strconv"
 
 	"github.com/tamnd/any-cli/kit"
 	"github.com/tamnd/any-cli/kit/errs"
 )
 
-// domain.go exposes gbif as a kit Domain: a driver that a multi-domain
-// host (ant) enables with a single blank import,
-//
-//	import _ "github.com/tamnd/gbif-cli/gbif"
-//
-// exactly as a database/sql program enables a driver with `import _
-// "github.com/lib/pq"`. The init below registers it; the host then dereferences
-// gbif:// URIs by routing to the operations Register installs. The same
-// Domain also builds the standalone gbif binary (see cli.NewApp), so the
-// binary and a host share one source of truth.
-//
-// This is the scaffold's starting point: one resource type, "page", served by a
-// resolver op and a list op. Add your real types here as you model the site.
 func init() { kit.Register(Domain{}) }
 
-// Domain is the gbif driver. It carries no state; the per-run client is
+// Domain is the GBIF driver. It carries no state; the per-run client is
 // built by the factory Register hands kit.
 type Domain struct{}
 
-// Info describes the scheme, the hostnames a pasted link is matched against, and
-// the identity reused for the binary's help and version.
+// Info describes the scheme, hostnames, and binary identity.
 func (Domain) Info() kit.DomainInfo {
 	return kit.DomainInfo{
 		Scheme: "gbif",
@@ -37,41 +29,44 @@ func (Domain) Info() kit.DomainInfo {
 		Identity: kit.Identity{
 			Binary: "gbif",
 			Short:  "Browse GBIF biodiversity records from the terminal",
-			Long: `Browse GBIF biodiversity records from the terminal
+			Long: `Browse GBIF biodiversity records from the terminal.
 
-gbif reads public gbif data over plain HTTPS, shapes it into
-clean records, and prints output that pipes into the rest of your tools. No API
-key, nothing to run alongside it.`,
-			Site: Host,
+gbif reads species taxonomy and occurrence records from the Global Biodiversity
+Information Facility (api.gbif.org) over plain HTTPS, shapes the data into clean
+records, and prints output that pipes into the rest of your tools.
+No API key required.`,
+			Site: "gbif.org",
 			Repo: "https://github.com/tamnd/gbif-cli",
 		},
 	}
 }
 
-// Register installs the client factory and every operation onto app. A resolver
-// op (Single) names its own record type and answers `ant get`; a List op
-// enumerates a parent resource's members and answers `ant ls`.
+// Register installs the client factory and every operation onto app.
 func (Domain) Register(app *kit.App) {
 	app.SetClient(newClient)
 
-	// Resolver op: one record per id, the home of `gbif page` and
-	// `ant get gbif://page/<id>`.
-	kit.Handle(app, kit.OpMeta{Name: "page", Group: "read", Single: true,
-		Summary: "Fetch a page by path or URL", URIType: "page", Resolver: true,
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, getPage)
+	kit.Handle(app, kit.OpMeta{Name: "species", Group: "taxonomy", List: true,
+		Summary: "Search species by name",
+		Args:    []kit.Arg{{Name: "query", Help: "species name to search"}}}, listSpecies)
 
-	// List op: members of a page, the home of `gbif links` and `ant ls`.
-	// It emits page stubs, so every listed member is itself an addressable
-	// gbif://page/ URI a host can follow.
-	kit.Handle(app, kit.OpMeta{Name: "links", Group: "read", List: true,
-		Summary: "List the pages a page links to", URIType: "page",
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, listLinks)
+	kit.Handle(app, kit.OpMeta{Name: "taxon", Group: "taxonomy", Single: true,
+		Summary: "Get a taxon by numeric GBIF key",
+		Args:    []kit.Arg{{Name: "key", Help: "GBIF taxon key (integer)"}}}, getTaxon)
+
+	kit.Handle(app, kit.OpMeta{Name: "occurrences", Group: "occurrence", List: true,
+		Summary: "Search occurrence records"}, listOccurrences)
+
+	kit.Handle(app, kit.OpMeta{Name: "occurrence", Group: "occurrence", Single: true,
+		Summary: "Get a single occurrence record by key",
+		Args:    []kit.Arg{{Name: "key", Help: "GBIF occurrence key (integer)"}}}, getOccurrence)
+
+	kit.Handle(app, kit.OpMeta{Name: "datasets", Group: "data", List: true,
+		Summary: "List GBIF datasets"}, listDatasets)
 }
 
-// newClient builds the client from the host-resolved config, so a host and the
-// standalone binary pace and identify themselves the same way.
+// newClient builds the Client from kit config.
 func newClient(_ context.Context, cfg kit.Config) (any, error) {
-	c := NewClient()
+	c := DefaultConfig()
 	if cfg.UserAgent != "" {
 		c.UserAgent = cfg.UserAgent
 	}
@@ -82,92 +77,131 @@ func newClient(_ context.Context, cfg kit.Config) (any, error) {
 		c.Retries = cfg.Retries
 	}
 	if cfg.Timeout > 0 {
-		c.HTTP.Timeout = cfg.Timeout
+		c.Timeout = cfg.Timeout
 	}
-	return c, nil
+	return NewClient(c), nil
 }
 
-// --- inputs ---
-//
-// Each handler takes a typed input struct. kit fills the fields from the tags:
-// kit:"arg" is a positional argument, kit:"flag,inherit" binds the framework's
-// shared flag of the same name, and kit:"inject" receives the client newClient
-// builds.
+// ─── input structs ────────────────────────────────────────────────────────────
 
-type pageRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
-	Client *Client `kit:"inject"`
-}
-
-type listRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
+type speciesInput struct {
+	Query  string  `kit:"arg" help:"species name to search"`
 	Limit  int     `kit:"flag,inherit" help:"max results"`
 	Client *Client `kit:"inject"`
 }
 
-// --- handlers ---
-
-func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
-	p, err := in.Client.GetPage(ctx, pagePath(in.Ref))
-	if err != nil {
-		return mapErr(err)
-	}
-	return emit(p)
+type taxonInput struct {
+	Key    string  `kit:"arg" help:"GBIF taxon key (integer)"`
+	Client *Client `kit:"inject"`
 }
 
-func listLinks(ctx context.Context, in listRef, emit func(*Page) error) error {
-	pages, err := in.Client.PageLinks(ctx, pagePath(in.Ref), in.Limit)
+type occurrencesInput struct {
+	TaxonKey int     `kit:"flag" name:"taxon" help:"GBIF taxon key"`
+	Country  string  `kit:"flag" help:"ISO 2-letter country code"`
+	Year     int     `kit:"flag" help:"four-digit observation year"`
+	Limit    int     `kit:"flag,inherit" help:"max results"`
+	Client   *Client `kit:"inject"`
+}
+
+type occurrenceInput struct {
+	Key    string  `kit:"arg" help:"GBIF occurrence key (integer)"`
+	Client *Client `kit:"inject"`
+}
+
+type datasetsInput struct {
+	Type   string  `kit:"flag" help:"dataset type: OCCURRENCE, CHECKLIST, SAMPLING_EVENT"`
+	Limit  int     `kit:"flag,inherit" help:"max results"`
+	Client *Client `kit:"inject"`
+}
+
+// ─── handlers ─────────────────────────────────────────────────────────────────
+
+func listSpecies(ctx context.Context, in speciesInput, emit func(*Taxon) error) error {
+	items, err := in.Client.SearchSpecies(ctx, in.Query, in.Limit)
 	if err != nil {
-		return mapErr(err)
+		return err
 	}
-	for _, p := range pages {
-		if err := emit(p); err != nil {
+	for i := range items {
+		if err := emit(&items[i]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// --- Resolver: the URI-native string functions, pure and network-free ---
-
-// Classify turns any accepted input — a bare path or a full gbif.com URL —
-// into the canonical (type, id), so `ant resolve` and `ant url` touch no network.
-func (Domain) Classify(input string) (uriType, id string, err error) {
-	id = pagePath(input)
-	if id == "" {
-		return "", "", errs.Usage("unrecognized gbif reference: %q", input)
+func getTaxon(ctx context.Context, in taxonInput, emit func(*Taxon) error) error {
+	key, err := strconv.Atoi(in.Key)
+	if err != nil {
+		return errs.Usage("taxon key must be a number, got %q", in.Key)
 	}
-	return "page", id, nil
+	item, err := in.Client.GetTaxon(ctx, key)
+	if err != nil {
+		return err
+	}
+	return emit(&item)
 }
 
-// Locate is the inverse: the live https URL for a (type, id).
-func (Domain) Locate(uriType, id string) (string, error) {
-	if uriType != "page" {
-		return "", errs.Usage("gbif has no resource type %q", uriType)
+func listOccurrences(ctx context.Context, in occurrencesInput, emit func(*Occurrence) error) error {
+	p := OccurrenceParams{
+		TaxonKey: in.TaxonKey,
+		Country:  in.Country,
+		Year:     in.Year,
+		Limit:    in.Limit,
 	}
-	return BaseURL + "/" + strings.Trim(id, "/"), nil
+	items, err := in.Client.SearchOccurrences(ctx, p)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if err := emit(&items[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// --- helpers ---
-
-// pagePath turns any accepted input into the canonical page id: the path of a
-// full URL on this host, or a bare path with its slashes trimmed.
-func pagePath(input string) string {
-	input = strings.TrimSpace(input)
-	if u, err := url.Parse(input); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		return strings.Trim(u.Path, "/")
+func getOccurrence(ctx context.Context, in occurrenceInput, emit func(*Occurrence) error) error {
+	key, err := strconv.Atoi(in.Key)
+	if err != nil {
+		return errs.Usage("occurrence key must be a number, got %q", in.Key)
 	}
-	return strings.Trim(input, "/")
+	item, err := in.Client.GetOccurrence(ctx, key)
+	if err != nil {
+		return err
+	}
+	return emit(&item)
 }
 
-// mapErr converts a library error into the kit error kind that carries the right
-// exit code, so a host renders the same outcomes the standalone binary does. As
-// you add sentinel errors to the library, map them here, for example:
-//
-//	case errors.Is(err, ErrNotFound):
-//		return errs.NotFound("%s", err.Error())
-//	case errors.Is(err, ErrRateLimited):
-//		return errs.RateLimited("%s", err.Error())
-func mapErr(err error) error {
-	return err
+func listDatasets(ctx context.Context, in datasetsInput, emit func(*Dataset) error) error {
+	items, err := in.Client.ListDatasets(ctx, in.Type, in.Limit)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if err := emit(&items[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ─── URI driver (pure string functions, network-free) ─────────────────────────
+
+// Classify turns a taxon key or GBIF URL into (type, id).
+func (Domain) Classify(input string) (string, string, error) {
+	return "taxon", input, nil
+}
+
+// Locate returns the live https URL for a (type, id).
+func (Domain) Locate(t, id string) (string, error) {
+	switch t {
+	case "taxon":
+		return fmt.Sprintf("https://www.gbif.org/species/%s", id), nil
+	case "occurrence":
+		return fmt.Sprintf("https://www.gbif.org/occurrence/%s", id), nil
+	case "dataset":
+		return fmt.Sprintf("https://www.gbif.org/dataset/%s", id), nil
+	default:
+		return "", errs.Usage("gbif has no resource type %q", t)
+	}
 }
