@@ -1,0 +1,10 @@
+title       = "gbif"
+baseURL     = "https://gbif-cli.tamnd.com/"
+description = "Browse GBIF biodiversity records from the terminal"
+contentDir  = "content"
+outputDir   = "public"
+theme       = "tago-doks"
+syntaxHighlight = "true"
+
+[params]
+github = "https://github.com/tamnd/gbif-cli"
