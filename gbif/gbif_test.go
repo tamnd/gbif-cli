@@ -340,6 +340,9 @@ func TestOccurrenceParamsEmpty(t *testing.T) {
 		if q.Get("year") != "" {
 			t.Errorf("unexpected year param")
 		}
+		if q.Get("scientificName") != "" {
+			t.Errorf("unexpected scientificName param")
+		}
 		if q.Get("limit") == "" {
 			t.Error("missing limit param")
 		}
@@ -349,6 +352,25 @@ func TestOccurrenceParamsEmpty(t *testing.T) {
 
 	c := newTestClient(srv)
 	_, err := c.SearchOccurrences(context.Background(), gbif.OccurrenceParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchOccurrencesByScientificName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if got := q.Get("scientificName"); got != "Panthera tigris" {
+			t.Errorf("scientificName = %q, want Panthera tigris", got)
+		}
+		_, _ = w.Write([]byte(`{"count":5414,"results":[]}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv)
+	_, err := c.SearchOccurrences(context.Background(), gbif.OccurrenceParams{
+		ScientificName: "Panthera tigris",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
