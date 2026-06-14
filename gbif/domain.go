@@ -50,9 +50,9 @@ func (Domain) Register(app *kit.App) {
 		Args:    []kit.Arg{{Name: "query", Help: "species name to search"}}}, listSpecies)
 
 	kit.Handle(app, kit.OpMeta{Name: "taxon", Group: "taxonomy", Single: true,
-		Summary:  "Get a taxon by numeric GBIF key",
-		Aliases:  []string{"get-species"},
-		Args:     []kit.Arg{{Name: "key", Help: "GBIF taxon key (integer)"}}}, getTaxon)
+		Summary: "Get a taxon by numeric GBIF key",
+		Aliases: []string{"get-species"},
+		Args:    []kit.Arg{{Name: "key", Help: "GBIF taxon key (integer)"}}}, getTaxon)
 
 	kit.Handle(app, kit.OpMeta{Name: "occurrences", Group: "occurrence", List: true,
 		Summary: "Search occurrence records",
